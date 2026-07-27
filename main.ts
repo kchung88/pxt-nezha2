@@ -325,6 +325,61 @@ namespace nezhaV2 {
         __start(motorRightGlobal, (direction + 1) % 2 + 1, speed);
     }
 
+    // Zielvorgabe fuer comboRunSynced, in Grad. Muss in 16 Bit passen, __move
+    // ueberträgt zwei Byte. 65000 Grad sind bei 19 cm Radumfang rund 34 m und
+    // bei gemessenen 340 Grad/s knapp drei Minuten Dauerfahrt.
+    //
+    // Gemessen: in Circle-Betriebsart lief dieselbe Fahrt mit nur 15 Grad/s
+    // statt 340 - die Betriebsart bremst, nicht der Positionsmodus. In
+    // Degree-Betriebsart erreicht comboMove die volle Drehzahl.
+    const syncRunDegrees = 65000
+
+    /**
+     * Faehrt geradeaus wie comboRun, aber phasentreu.
+     *
+     * Statt des Drehzahlkommandos bekommen beide Motoren dasselbe, absichtlich
+     * sehr weit entfernte Positionsziel. Dadurch koppelt der Regler sie
+     * aneinander: faellt einer zurueck, holt er wieder auf, weil er dasselbe
+     * Ziel abarbeiten muss.
+     *
+     * Gemessen ueber 10 s bei 30 %:
+     *   waehrend der Fahrt   |L-R| = 0..2 Grad auf 2719 Grad Weg, also 0,07 %
+     *   nach dem Anhalten    4,2..4,7 Grad - der Nachlauf ist asymmetrisch
+     *                        (links 4,4..5,0, rechts 1,7..2,0)
+     *   comboRun zum Vergleich  19,4..46,3 Grad
+     *
+     * Ein Drehzahlausgleich zwischen den Motoren ist hier weder noetig noch
+     * sinnvoll - er wuerde das gemeinsame Ziel gerade wieder aufbrechen, das
+     * die Kopplung ueberhaupt erst erzeugt.
+     *
+     * Achtung, die Drehzahl liegt auf der Skala der uebrigen Positionsbloecke:
+     * 30 % ergeben 272 Grad/s wie bei comboMove und comboRotate, waehrend
+     * comboRun bei derselben Zahl 342 Grad/s faehrt.
+     *
+     * Der Block kehrt sofort zurueck, die Motoren laufen weiter. Beendet wird
+     * mit "stop movement" (comboStop) - das bricht die Positionsfahrt sauber
+     * ab, gemessener Nachlauf unter 0,5 Grad, danach exakt null.
+     * @param speed Drehzahl in Prozent, eg: 50
+     */
+    //% group="Application functions"
+    //% weight=394
+    //% block="set %speed \\% speed and move %direction phase-locked"
+    //% speed.min=0 speed.max=100
+    export function comboRunSynced(speed: number, direction: VerticallDirection): void {
+        if (motorLeftGlobal <= 0 || motorRightGlobal <= 0) {
+            return;
+        }
+        if (speed <= 0) {
+            return;
+        } else if (speed > 100) {
+            speed = 100;
+        }
+
+        setServoSpeed(speed);
+        __move(motorLeftGlobal, verticalToMovement(direction, true), syncRunDegrees, SportsMode.Degree);
+        __move(motorRightGlobal, verticalToMovement(direction, false), syncRunDegrees, SportsMode.Degree);
+    }
+
 
     //% group="Application functions"
     //% weight=406
@@ -452,6 +507,18 @@ namespace nezhaV2 {
             factor = 1.0;
         }
         comboRotateCalibrationFactor = factor;
+    }
+    /**
+     * Uebersetzt vorwaerts/rueckwaerts in die Drehrichtung des jeweiligen Motors.
+     * Die Raeder sind spiegelbildlich montiert: fuer Vorwaertsfahrt dreht der
+     * linke Motor gegen den Uhrzeigersinn, der rechte mit. Gleiche Zuordnung wie
+     * in comboMove.
+     */
+    function verticalToMovement(direction: VerticallDirection, isLeft: boolean): MovementDirection {
+        if (direction == VerticallDirection.Up) {
+            return isLeft ? MovementDirection.CCW : MovementDirection.CW;
+        }
+        return isLeft ? MovementDirection.CW : MovementDirection.CCW;
     }
 
     //% group="export functions"
