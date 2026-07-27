@@ -508,6 +508,106 @@ namespace nezhaV2 {
         }
         comboRotateCalibrationFactor = factor;
     }
+
+    // Einheit -> Betriebsart des Positionskommandos.
+    function unitToMode(unit: DistanceAndAngleUnit): SportsMode {
+        if (unit == DistanceAndAngleUnit.Circle) {
+            return SportsMode.Circle;
+        }
+        if (unit == DistanceAndAngleUnit.Second) {
+            return SportsMode.Second;
+        }
+        return SportsMode.Degree;   // Degree, cm und inch rechnen in Grad
+    }
+
+    // Einheit -> Zahlenwert des Positionskommandos. Liefert 0, wenn fuer cm oder
+    // inch kein Radumfang gesetzt wurde - sonst entstuende eine Division durch
+    // null und damit ein unbrauchbares Kommando.
+    function unitToValue(value: number, unit: DistanceAndAngleUnit): number {
+        if (unit == DistanceAndAngleUnit.cm) {
+            return degreeToDistance > 0 ? 360 * value / degreeToDistance : 0;
+        }
+        if (unit == DistanceAndAngleUnit.inch) {
+            return degreeToDistance > 0 ? 360 * value * 2.54 / degreeToDistance : 0;
+        }
+        return value;
+    }
+
+    // Geschaetzte Laufzeit in Millisekunden - wie motorDelay, aber mit
+    // uebergebener Drehzahl statt der globalen.
+    function estimateMs(value: number, mode: SportsMode, speedPercent: number): number {
+        const sp = speedPercent * 9;
+        if (value <= 0 || sp <= 0) {
+            return 0;
+        }
+        if (mode == SportsMode.Circle) {
+            return value * 360000.0 / sp + 500;
+        }
+        if (mode == SportsMode.Second) {
+            return value * 1000;
+        }
+        return value * 1000.0 / sp + 500;
+    }
+
+    /**
+     * Bewegt zwei Motoren gleichzeitig, jeden mit eigener Richtung, Drehzahl,
+     * Strecke und Einheit. Anders als comboMove nutzt der Block nicht die ueber
+     * setComboMotor festgelegte Zuordnung, sondern bekommt beide Motoren direkt.
+     *
+     * Gewartet wird, bis der laenger laufende Motor fertig ist.
+     */
+    //% group="Application functions"
+    //% weight=398
+    //% block="move left %directionL at %speedL \\% for %valueL %unitL and right %directionR at %speedR \\% for %valueR %unitR"
+    //% inlineInputMode=inline
+    //% speedL.min=0 speedL.max=100 speedL.defl=50
+    //% speedR.min=0 speedR.max=100 speedR.defl=50
+    export function moveTwoMotors(
+        directionL: VerticallDirection, speedL: number, valueL: number, unitL: DistanceAndAngleUnit,
+        directionR: VerticallDirection, speedR: number, valueR: number, unitR: DistanceAndAngleUnit): void {
+
+        // Ohne setComboMotor stehen die Globalen auf 0, was kein gueltiger
+        // Motorindex ist - dann waere jedes Kommando wirkungslos.
+        if (motorLeftGlobal <= 0 || motorRightGlobal <= 0) {
+            return;
+        }
+
+        const modeL = unitToMode(unitL);
+        const modeR = unitToMode(unitR);
+        const degL = unitToValue(valueL, unitL);
+        const degR = unitToValue(valueR, unitR);
+
+        const runL = speedL > 0 && degL > 0;
+        const runR = speedR > 0 && degR > 0;
+        if (!runL && !runR) {
+            return;
+        }
+
+        // Drehzahl jeweils unmittelbar vor dem eigenen Fahrbefehl setzen.
+        // Die Reihenfolge ist wesentlich und nachgemessen:
+        //
+        //   Speed A -> Move A -> Speed B -> Move B    wirkt
+        //   Speed A -> Speed B -> Move A -> Move B    wirkt nicht
+        //
+        // Das Register 0x77 ist ein Rundruf, ein Motorindex darin wird
+        // ignoriert. Der Regler uebernimmt den Wert aber beim Eintreffen des
+        // Fahrbefehls, nicht laufend. Mit 20 % und 60 % gemessen: Verhaeltnis
+        // der Drehzahlen 3,1 bei erwarteten 3,0. Beide Drehzahlen vorab zu
+        // setzen ergab dagegen 1,0 - beide Motoren liefen mit dem zweiten Wert.
+        if (runL) {
+            setServoSpeed(speedL);
+            __move(motorLeftGlobal, verticalToMovement(directionL, true), degL, modeL);
+        }
+        if (runR) {
+            setServoSpeed(speedR);
+            __move(motorRightGlobal, verticalToMovement(directionR, false), degR, modeR);
+        }
+
+        const msL = runL ? estimateMs(degL, modeL, speedL) : 0;
+        const msR = runR ? estimateMs(degR, modeR, speedR) : 0;
+        basic.pause(msL > msR ? msL : msR);
+    }
+
     /**
      * Uebersetzt vorwaerts/rueckwaerts in die Drehrichtung des jeweiligen Motors.
      * Die Raeder sind spiegelbildlich montiert: fuer Vorwaertsfahrt dreht der
