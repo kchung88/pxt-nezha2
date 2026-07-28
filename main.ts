@@ -21,7 +21,9 @@ namespace nezha_lc {
         //%block="automatic delay"
         AutoDelayStatus = 1,
         //%block="no delay"
-        NoDelay = 0
+        NoDelay = 0,
+        //%block="wait until stopped"
+        WaitUntilStopped = 2
     }
     export enum SportsMode {
         //%block="degrees"
@@ -116,7 +118,11 @@ namespace nezha_lc {
         }
         setServoSpeed(speed);
         __move(motor, direction, value, mode);
-        if (isDelay) {
+        // WaitUntilStopped zuerst pruefen - es ist ebenfalls truthy und wuerde
+        // sonst in den Schaetzpfad laufen.
+        if (isDelay == DelayMode.WaitUntilStopped) {
+            waitMotorIdle(motor);
+        } else if (isDelay) {
             motorDelay(value, mode);
         }
     }
@@ -157,7 +163,9 @@ namespace nezha_lc {
         buf[7] = (angle >> 0) & 0XFF;
         pins.i2cWriteBuffer(i2cAddr, buf);
         delayMs(4);// 等待不能删除，且禁止有其他任务插入，否则有BUG
-        if (isDelay) {
+        if (isDelay == DelayMode.WaitUntilStopped) {
+            waitMotorIdle(motor);
+        } else if (isDelay) {
             motorDelay(0.5, SportsMode.Second)
         }
     }
@@ -261,6 +269,80 @@ namespace nezha_lc {
         return Math.floor(retData / 3.6) * 0.01;
     }
 
+    // --- Stillstandserkennung ---------------------------------------------
+    //
+    // Ausgewertet wird der Winkel, nicht readSpeed: dessen Rueckgabe ist fuer
+    // Rueckwaertslauf ungeprueft und koennte als vorzeichenlose 16-Bit-Zahl
+    // einen riesigen Wert liefern. readAngle ist in allen Messreihen benutzt
+    // worden und verhaelt sich bekannt.
+    //
+    // Zwischen den Proben steht basic.pause, nicht delayMs. Nur basic.pause
+    // gibt an den Scheduler ab (fiber_sleep) - andernfalls kaeme waehrend des
+    // Wartens kein Tastenhandler mehr dran und ein Abbruch waere unmoeglich.
+    const idleGraceMs = 250      // Anlauf abwarten, sonst sofortige Rueckkehr
+    const idlePollMs = 60        // bei 272 Grad/s rund 16 Grad je Probe
+    const idleSamples = 3        // so viele gleiche Proben gelten als Stillstand
+    const idleTimeoutMs = 300000 // Sicherheitsnetz gegen ein haengendes Warten
+
+    /**
+     * Wartet, bis der Motor wirklich steht - gemessen statt geschaetzt.
+     *
+     * Der Block laesst sich von aussen unterbrechen: waehrend der Wartezeit
+     * laufen andere Fibers weiter, ein stop aus einem Tastenhandler greift
+     * durch und beendet damit auch dieses Warten.
+     */
+    //% group="Basic functions"
+    //% weight=397
+    //% block="wait until %motor stopped"
+    export function waitMotorIdle(motor: MotorPostion): void {
+        const deadline = input.runningTime() + idleTimeoutMs;
+        basic.pause(idleGraceMs);
+        let last = readAngle(motor);
+        let still = 0;
+        while (still < idleSamples && input.runningTime() < deadline) {
+            basic.pause(idlePollMs);
+            const now = readAngle(motor);
+            if (now == last) {
+                still++;
+            } else {
+                still = 0;
+                last = now;
+            }
+        }
+    }
+
+    /**
+     * Wartet, bis beide ueber setComboMotor festgelegten Motoren stehen.
+     *
+     * Auch das laesst sich von aussen abbrechen - ein stop aus einem
+     * Tastenhandler beendet die Fahrt und damit das Warten.
+     */
+    //% group="Application functions"
+    //% weight=393
+    //% block="wait until motors stopped"
+    export function waitUntilIdle(): void {
+        if (motorLeftGlobal <= 0 || motorRightGlobal <= 0) {
+            return;
+        }
+        const deadline = input.runningTime() + idleTimeoutMs;
+        basic.pause(idleGraceMs);
+        let lastL = readAngle(motorLeftGlobal);
+        let lastR = readAngle(motorRightGlobal);
+        let still = 0;
+        while (still < idleSamples && input.runningTime() < deadline) {
+            basic.pause(idlePollMs);
+            const l = readAngle(motorLeftGlobal);
+            const r = readAngle(motorRightGlobal);
+            if (l == lastL && r == lastR) {
+                still++;
+            } else {
+                still = 0;
+                lastL = l;
+                lastR = r;
+            }
+        }
+    }
+
     //% group="Basic functions"
     //% weight=399
     //%block="set servo %motor to zero"
@@ -326,12 +408,14 @@ namespace nezha_lc {
     }
 
     // Zielvorgabe fuer comboRunSynced, in Grad. Muss in 16 Bit passen, __move
-    // ueberträgt zwei Byte. 65000 Grad sind bei 19 cm Radumfang rund 34 m und
-    // bei gemessenen 340 Grad/s knapp drei Minuten Dauerfahrt.
+    // ueberträgt zwei Byte. 65000 Grad sind bei 19 cm Radumfang rund 34 m.
     //
-    // Gemessen: in Circle-Betriebsart lief dieselbe Fahrt mit nur 15 Grad/s
-    // statt 340 - die Betriebsart bremst, nicht der Positionsmodus. In
-    // Degree-Betriebsart erreicht comboMove die volle Drehzahl.
+    // Bewusst in Grad und nicht in Umdrehungen: mit 20000 Umdrehungen als Ziel
+    // lief dieselbe Fahrt mit nur 15 Grad/s statt 272. Nicht die Betriebsart
+    // ist schuld - 1 Umdrehung und 360 Grad brauchen nachgemessen exakt gleich
+    // lang (1,62 s). Es ist die Groesse: 20000 Umdrehungen sind intern 7,2
+    // Millionen Grad, und daran verschluckt sich die Firmware. In Grad bleibt
+    // der Wert innerhalb der 16 Bit, die ohnehin uebertragen werden.
     const syncRunDegrees = 65000
 
     /**
@@ -458,7 +542,12 @@ namespace nezha_lc {
             __move(motorLeftGlobal, MovementDirection.CW, value, mode)
             __move(motorRightGlobal, MovementDirection.CCW, value, mode)
         }
-        motorDelay(value, mode);
+        // Gemessen statt geschaetzt. motorDelay rechnet die Dauer aus
+        // wert/(speed*9) und liegt damit systematisch daneben: auf kurzen
+        // Fahrten kostet die Rampe Zeit (360 Grad ergaben 222 statt 272 Grad/s),
+        // und der Wert stammt aus einer globalen Variablen, die jeder andere
+        // Block verstellt haben kann.
+        waitUntilIdle();
     }
 
     //% group="Application functions"
@@ -533,22 +622,6 @@ namespace nezha_lc {
         return value;
     }
 
-    // Geschaetzte Laufzeit in Millisekunden - wie motorDelay, aber mit
-    // uebergebener Drehzahl statt der globalen.
-    function estimateMs(value: number, mode: SportsMode, speedPercent: number): number {
-        const sp = speedPercent * 9;
-        if (value <= 0 || sp <= 0) {
-            return 0;
-        }
-        if (mode == SportsMode.Circle) {
-            return value * 360000.0 / sp + 500;
-        }
-        if (mode == SportsMode.Second) {
-            return value * 1000;
-        }
-        return value * 1000.0 / sp + 500;
-    }
-
     /**
      * Bewegt zwei Motoren gleichzeitig, jeden mit eigener Richtung, Drehzahl,
      * Strecke und Einheit. Anders als comboMove nutzt der Block nicht die ueber
@@ -603,9 +676,9 @@ namespace nezha_lc {
             __move(motorRightGlobal, verticalToMovement(directionR, false), degR, modeR);
         }
 
-        const msL = runL ? estimateMs(degL, modeL, speedL) : 0;
-        const msR = runR ? estimateMs(degR, modeR, speedR) : 0;
-        basic.pause(msL > msR ? msL : msR);
+        // Wartet, bis beide stehen - der laengere Motor bestimmt damit von
+        // selbst die Dauer, ohne dass eine Laufzeit geschaetzt werden muesste.
+        waitUntilIdle();
     }
 
     /**
