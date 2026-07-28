@@ -83,9 +83,20 @@ namespace nezha_lc {
     let degreeToDistance = 0
     let wheelBaseDistance = 0
     let comboRotateCalibrationFactor = 1.0
-    // Referenzdifferenz der beiden Combo-Motoren, in Rohschritten zu 0,1 Grad.
-    let phaseRefDiff = 0
+    // Referenz fuer den Phasenabgleich, in Rohschritten zu 0,1 Grad.
+    //
+    // Gespeichert wird die SUMME beider Winkel, nicht ihre Differenz. Die
+    // Motoren sind spiegelbildlich montiert - vorwaerts dreht links gegen den
+    // Uhrzeigersinn (Winkel sinkt), rechts mit ihm (Winkel steigt). Eine
+    // Differenz waechst dadurch mit dem doppelten Fahrweg, auch wenn beide
+    // exakt im Takt laufen. Die Summe bleibt dagegen konstant und aendert sich
+    // nur, wenn eine Seite der anderen davonlaeuft.
+    let phaseRefSum = 0
     let phaseRefSet = false
+    // Obergrenze je Korrekturfahrt. Schuetzt davor, dass ein Rechenfehler in
+    // eine mehrfache Umdrehung umschlaegt; groessere Abweichungen werden ueber
+    // mehrere Aufrufe abgebaut.
+    const phaseMaxCorrectionDeg = 180
 
     export function delayMs(ms: number): void {
         let time = input.runningTime() + ms
@@ -366,13 +377,16 @@ namespace nezha_lc {
         if (motorLeftGlobal <= 0 || motorRightGlobal <= 0) {
             return;
         }
-        phaseRefDiff = readAngle(motorLeftGlobal) - readAngle(motorRightGlobal);
+        phaseRefSum = readAngle(motorLeftGlobal) + readAngle(motorRightGlobal);
         phaseRefSet = true;
     }
 
     /**
-     * Abweichung von der gemerkten Phase, in Grad. Positiv heisst, der linke
-     * Motor ist gegenueber dem rechten vorausgelaufen.
+     * Abweichung von der gemerkten Phase, in Grad. Positiv heisst, die linke
+     * Seite ist der rechten vorausgelaufen.
+     *
+     * Gemeinsame Fahrt beider Motoren aendert den Wert nicht - nur wenn eine
+     * Seite mehr Weg macht als die andere, waechst er.
      *
      * Ohne vorheriges rememberPhase immer 0.
      */
@@ -383,8 +397,10 @@ namespace nezha_lc {
         if (!phaseRefSet || motorLeftGlobal <= 0 || motorRightGlobal <= 0) {
             return 0;
         }
-        const now = readAngle(motorLeftGlobal) - readAngle(motorRightGlobal);
-        return (now - phaseRefDiff) * 0.1;   // readAngle zaehlt in 0,1 Grad
+        const now = readAngle(motorLeftGlobal) + readAngle(motorRightGlobal);
+        // Vorzeichen gedreht, damit "links voraus" positiv ist: links faehrt
+        // vorwaerts gegen den Uhrzeigersinn, sein Rohwinkel sinkt dabei.
+        return -(now - phaseRefSum) * 0.1;   // readAngle zaehlt in 0,1 Grad
     }
 
     /**
@@ -414,9 +430,12 @@ namespace nezha_lc {
         }
 
         const err = phaseError();
-        const total = Math.round(Math.abs(err));
+        let total = Math.round(Math.abs(err));
         if (total < 1) {
             return;   // unterhalb der Aufloesung des Fahrbefehls
+        }
+        if (total > phaseMaxCorrectionDeg) {
+            total = phaseMaxCorrectionDeg;
         }
 
         // Aufteilen, ohne dass durch Runden etwas verlorengeht: beide Anteile
@@ -426,18 +445,16 @@ namespace nezha_lc {
 
         setServoSpeed(speed);
 
-        // CCW verkleinert den gemessenen Winkel, CW vergroessert ihn.
-        // Bei positivem Fehler ist links vorausgelaufen: links zurueck,
-        // rechts vor. Bei negativem umgekehrt.
+        // Beide Motoren drehen in dieselbe Richtung - bei spiegelbildlicher
+        // Montage ist das eine Drehung auf der Stelle, und genau die ist eine
+        // Phasenkorrektur. Ist links vorausgelaufen, wird links zurueck- und
+        // rechts vorgefahren; beides ergibt dieselbe Drehrichtung.
+        const dir = err > 0 ? MovementDirection.CW : MovementDirection.CCW;
         if (partL > 0) {
-            __move(motorLeftGlobal,
-                err > 0 ? MovementDirection.CCW : MovementDirection.CW,
-                partL, SportsMode.Degree);
+            __move(motorLeftGlobal, dir, partL, SportsMode.Degree);
         }
         if (partR > 0) {
-            __move(motorRightGlobal,
-                err > 0 ? MovementDirection.CW : MovementDirection.CCW,
-                partR, SportsMode.Degree);
+            __move(motorRightGlobal, dir, partR, SportsMode.Degree);
         }
 
         waitUntilIdle();
