@@ -83,6 +83,9 @@ namespace nezha_lc {
     let degreeToDistance = 0
     let wheelBaseDistance = 0
     let comboRotateCalibrationFactor = 1.0
+    // Referenzdifferenz der beiden Combo-Motoren, in Rohschritten zu 0,1 Grad.
+    let phaseRefDiff = 0
+    let phaseRefSet = false
 
     export function delayMs(ms: number): void {
         let time = input.runningTime() + ms
@@ -341,6 +344,103 @@ namespace nezha_lc {
                 lastR = r;
             }
         }
+    }
+
+    // --- Phasenabgleich ---------------------------------------------------
+    //
+    // Gedacht fuer Aufbauten mit vielen kleinen Bewegungen, etwa Laufroboter:
+    // dort summieren sich Restfehler aus Anlauf und Auslauf ueber die Schritte
+    // auf, bis die beiden Seiten sichtbar aus dem Takt geraten.
+    //
+    // Gearbeitet wird mit der Differenz der beiden Winkel. Ein gemeinsamer
+    // Versatz beider Motoren ist damit egal - nur ihr Verhaeltnis zaehlt.
+
+    /**
+     * Merkt sich die aktuelle Winkeldifferenz beider Motoren als Sollzustand.
+     * Einmal beim Start aufrufen, wenn die Beine richtig zueinander stehen.
+     */
+    //% group="Application functions"
+    //% weight=392
+    //% block="remember current phase"
+    export function rememberPhase(): void {
+        if (motorLeftGlobal <= 0 || motorRightGlobal <= 0) {
+            return;
+        }
+        phaseRefDiff = readAngle(motorLeftGlobal) - readAngle(motorRightGlobal);
+        phaseRefSet = true;
+    }
+
+    /**
+     * Abweichung von der gemerkten Phase, in Grad. Positiv heisst, der linke
+     * Motor ist gegenueber dem rechten vorausgelaufen.
+     *
+     * Ohne vorheriges rememberPhase immer 0.
+     */
+    //% group="Application functions"
+    //% weight=391
+    //% block="phase error in degrees"
+    export function phaseError(): number {
+        if (!phaseRefSet || motorLeftGlobal <= 0 || motorRightGlobal <= 0) {
+            return 0;
+        }
+        const now = readAngle(motorLeftGlobal) - readAngle(motorRightGlobal);
+        return (now - phaseRefDiff) * 0.1;   // readAngle zaehlt in 0,1 Grad
+    }
+
+    /**
+     * Fuehrt die beiden Motoren wieder auf die gemerkte Phase zusammen.
+     *
+     * Die Abweichung wird haelftig auf beide Seiten verteilt statt eine Seite
+     * allein nachzufuehren - so ist der Ruck je Motor nur halb so gross und die
+     * mittlere Lage der Mechanik bleibt erhalten.
+     *
+     * Aufrufen, wenn die Motoren stehen. Waehrend einer laufenden Fahrt wuerde
+     * der Korrekturbefehl die Fahrt ueberschreiben.
+     *
+     * Feiner als ein Grad geht nicht: __move ueberträgt den Wert als ganze
+     * Zahl. Abweichungen unter einem Grad bleiben deshalb stehen.
+     * @param speed Drehzahl der Korrekturfahrt, eg: 20
+     */
+    //% group="Application functions"
+    //% weight=390
+    //% block="restore phase at %speed \\%"
+    //% speed.min=1 speed.max=100 speed.defl=20
+    export function restorePhase(speed: number): void {
+        if (!phaseRefSet || motorLeftGlobal <= 0 || motorRightGlobal <= 0) {
+            return;
+        }
+        if (speed <= 0) {
+            return;
+        }
+
+        const err = phaseError();
+        const total = Math.round(Math.abs(err));
+        if (total < 1) {
+            return;   // unterhalb der Aufloesung des Fahrbefehls
+        }
+
+        // Aufteilen, ohne dass durch Runden etwas verlorengeht: beide Anteile
+        // ergeben zusammen exakt die Korrektur, auch bei ungerader Gradzahl.
+        const partL = Math.floor(total / 2);
+        const partR = total - partL;
+
+        setServoSpeed(speed);
+
+        // CCW verkleinert den gemessenen Winkel, CW vergroessert ihn.
+        // Bei positivem Fehler ist links vorausgelaufen: links zurueck,
+        // rechts vor. Bei negativem umgekehrt.
+        if (partL > 0) {
+            __move(motorLeftGlobal,
+                err > 0 ? MovementDirection.CCW : MovementDirection.CW,
+                partL, SportsMode.Degree);
+        }
+        if (partR > 0) {
+            __move(motorRightGlobal,
+                err > 0 ? MovementDirection.CW : MovementDirection.CCW,
+                partR, SportsMode.Degree);
+        }
+
+        waitUntilIdle();
     }
 
     //% group="Basic functions"
