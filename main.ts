@@ -1,6 +1,6 @@
 
-//% color=#ff0011  icon="\uf06d" block="nezhaV2" blockId="nezhaV2"
-namespace nezhaV2 {
+//% color=#ff0011  icon="\uf06d" block="nezha_lc" blockId="nezha_lc"
+namespace nezha_lc {
 
     export enum MovementDirection {
         //%block="clockwise"
