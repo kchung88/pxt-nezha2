@@ -217,7 +217,7 @@ namespace nezha_lc {
     //% weight=403
     //% block="set the speed of %motor to %speed \\% and start the motor"
     //% speed.min=-100  speed.max=100
-    export function start(motor: MotorPostion, speed: number): void {
+    export function run(motor: MotorPostion, speed: number): void {
         if (speed < -100) {
             speed = -100
         }else if (speed > 100) {
@@ -672,8 +672,8 @@ namespace nezha_lc {
     //%block="set the left wheel speed at %speed_l \\%, right wheel speed at %speed_r \\% and start the motor"
     //% speed_l.min=-100  speed_l.max=100 speed_r.min=-100  speed_r.max=100
     export function comboStart(speed_l: number, speed_r: number): void {
-        start(motorLeftGlobal, -speed_l);
-        start(motorRightGlobal, speed_r);
+        run(motorLeftGlobal, -speed_l);
+        run(motorRightGlobal, speed_r);
     }
 
     //% group="Application functions"
