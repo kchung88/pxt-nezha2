@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [master]
+  # Holt ein gescheitertes Release von master nach.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -14,7 +16,7 @@ jobs:
     uses: kchung88/pxt-nezha-bundle/.github/workflows/check.yml@master
 
   release:
-    if: github.event_name == 'push'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
     permissions:
       contents: read
       pull-requests: read
